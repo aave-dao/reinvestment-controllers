@@ -12,7 +12,7 @@ interface ILiquidityBufferController is IERC1271, IAccessControl {
   /// @dev Burn intent exceeds the swept amount
   error BurnIntentExceedsBalance();
 
-  /// @dev Withdrawals are only allowed on the same network as swept
+  /// @dev Withdrawals are only allowed on the same network as the funds were swept
   error CrossChainTransferNotAllowed();
 
   /// @dev Provided hash does not match the calculated hash

@@ -76,7 +76,8 @@ interface ILiquidityBufferController is IERC1271, IAccessControl {
   /// @dev Fee in the burn intent exceeds the maximum allowed fee
   error MaxFeeExceeded();
 
-  /// @dev Amount to be deposited cannot exceed the configured exposure caps
+  /// @dev Amount to sweep cannot exceed the sweepable excess, bounded by both the liquid buffer and
+  /// the exposure caps
   error ExposureCapExceeded();
 
   /// @dev No pending on-chain withdrawal
@@ -151,13 +152,13 @@ interface ILiquidityBufferController is IERC1271, IAccessControl {
   /// @dev The relative limits are evaluated against the Hub's balances at call time, so a keeper
   /// that temporarily inflates supplied assets or idle liquidity can sweep beyond
   /// {getExposureCapBps} and {getLiquidBufferBps}.
-  /// {getExposureCapAbs} does not move within a transaction and is what bounds the position as an
-  /// absolute cap.
+  /// {getExposureCapAbs} does not move within a transaction and is what bounds the swept balance as
+  /// an absolute cap.
   /// @param amount Amount of USDC to sweep
   function sweepExcess(uint256 amount) external;
 
   /// @notice Replenishes the buffer with amount of funds from USDC Gateway, also used to bring the
-  /// Gateway position back under the exposure caps
+  /// swept balance back under the exposure caps
   /// @dev Bounded by the swept balance less {maxFee}, which is what a full exit replenishes.
   /// {isValidSignature} applies the same bound with the configured {maxFee} rather than the
   /// intent's own, so every intent it accepts yields an attestation {replenishBuffer} can consume.
@@ -313,8 +314,8 @@ interface ILiquidityBufferController is IERC1271, IAccessControl {
   /// Reverts on any failure rather than returning a non-magic selector, so a call that
   /// returns at all returns `IERC1271.isValidSignature.selector`.
   /// @param hash The EIP-712 digest the Gateway expects to have been signed
-  /// @param signature abi.encode(bytes adminSignature, bytes burnIntentPayload), where
-  /// `adminSignature` is an ECDSA signature over `hash` and `burnIntentPayload` is the
+  /// @param signature abi.encode(bytes keeperSignature, bytes burnIntentPayload), where
+  /// `keeperSignature` is an ECDSA signature over `hash` and `burnIntentPayload` is the
   /// burn intent that signature authorizes
   /// @return `IERC1271.isValidSignature.selector` when the signature is valid
   function isValidSignature(bytes32 hash, bytes calldata signature) external view returns (bytes4);

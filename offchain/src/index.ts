@@ -4,7 +4,7 @@ import {chains} from './chains.js';
 import {loadConfig} from './config.js';
 import {readDeployment} from './deployment.js';
 import {tick, type KeeperContext} from './keeper.js';
-import {log} from './log.js';
+import {describeError, log} from './log.js';
 import {runLoop} from './loop.js';
 import {createKeeperAccount} from './signer/index.js';
 
@@ -52,4 +52,7 @@ async function main(): Promise<void> {
   log('stopped');
 }
 
-await main();
+await main().catch((error: unknown) => {
+  log('fatal', {error: describeError(error)});
+  process.exitCode = 1;
+});

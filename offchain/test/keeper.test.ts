@@ -200,6 +200,7 @@ describe('tick', () => {
   let reads: {functionName: string; args?: readonly unknown[]; blockTag?: string}[];
   let fee: {balance: bigint; allowance: bigint};
   let gateway: {onchain: bigint};
+  let nonces: {pending: number; latest: number};
   let ctx: KeeperContext;
 
   beforeEach(() => {
@@ -208,6 +209,7 @@ describe('tick', () => {
     reads = [];
     fee = {balance: 10n * USDC, allowance: 10n * USDC};
     gateway = {onchain: state.swept};
+    nonces = {pending: 0, latest: 0};
     vi.mocked(requestAttestation).mockReset().mockResolvedValue(attestation);
     vi.mocked(getGatewayBalance).mockReset().mockResolvedValue(state.swept);
 
@@ -231,6 +233,7 @@ describe('tick', () => {
 
     const publicClient = {
       getBlock: async () => ({number: state.blockNumber, timestamp: state.timestamp}),
+      getTransactionCount: async ({blockTag}: {blockTag: 'pending' | 'latest'}) => nonces[blockTag],
       readContract: async (read: {
         functionName: string;
         args?: readonly unknown[];
@@ -343,13 +346,48 @@ describe('tick', () => {
     expect(writes).toEqual([]);
   });
 
-  it('waits when Circle has indexed less than the amount plus the fee', async () => {
+  it('sizes the replenishment down to the Gateway balance', async () => {
     state = balancedState({idle: 15_000_000n * USDC});
     vi.mocked(getGatewayBalance).mockResolvedValue(5_000_000n * USDC - 1n);
     gateway.onchain = 5_000_000n * USDC - 1n;
 
+    expect(await tick(ctx)).toBe('replenished');
+    expect(writes).toEqual([
+      {
+        functionName: 'replenishBuffer',
+        args: [5_000_000n * USDC - 1n - MAX_FEE, attestation.attestation, attestation.signature],
+      },
+    ]);
+  });
+
+  it('waits when the Gateway balance does not cover the fee', async () => {
+    state = balancedState({idle: 15_000_000n * USDC});
+    vi.mocked(getGatewayBalance).mockResolvedValue(MAX_FEE);
+    gateway.onchain = MAX_FEE;
+
     expect(await tick(ctx)).toBe('awaiting-balance');
     expect(requestAttestation).not.toHaveBeenCalled();
+  });
+
+  it('drops an unattested replenishment once it is no longer needed', async () => {
+    state = balancedState({idle: 15_000_000n * USDC});
+    vi.mocked(requestAttestation).mockRejectedValueOnce(new Error('timeout'));
+    await expect(tick(ctx)).rejects.toThrow('timeout');
+    expect(ctx.pending).toBeDefined();
+
+    state = balancedState();
+    expect(await tick(ctx)).toBe('idle');
+    expect(ctx.pending).toBeUndefined();
+    expect(requestAttestation).toHaveBeenCalledTimes(1);
+    expect(writes).toEqual([]);
+  });
+
+  it('waits while a keeper transaction is still in flight', async () => {
+    state = balancedState({sweepableExcess: 500_000n * USDC});
+    nonces = {pending: 1, latest: 0};
+
+    expect(await tick(ctx)).toBe('awaiting-transaction');
+    expect(writes).toEqual([]);
   });
 
   it('waits while Circle and the finalized chain disagree on the balance', async () => {

@@ -61,7 +61,8 @@ export type TickResult =
   | 'swept'
   | 'replenished'
   | 'expired'
-  | 'awaiting-balance';
+  | 'awaiting-balance'
+  | 'awaiting-transaction';
 
 const min = (...values: bigint[]) => values.reduce((a, b) => (b < a ? b : a));
 const max = (...values: bigint[]) => values.reduce((a, b) => (b > a ? b : a));
@@ -177,15 +178,19 @@ export async function readState(ctx: KeeperContext): Promise<KeeperState> {
 export async function tick(ctx: KeeperContext): Promise<TickResult> {
   const state = await readState(ctx);
   if (state.paused) return 'paused';
+  if (await hasTransactionInFlight(ctx)) return 'awaiting-transaction';
 
   if (!ctx.pending?.attestation) {
+    if (ctx.pending && planReplenish(state, ctx.config) === 0n) ctx.pending = undefined;
+
     const balance = await getSettledGatewayBalance(ctx);
     if (balance === undefined) return 'awaiting-balance';
 
     if (!ctx.pending) {
-      const amount = planReplenish(state, ctx.config);
-      if (amount > 0n) {
-        if (balance < amount + state.maxFee) return 'awaiting-balance';
+      const planned = planReplenish(state, ctx.config);
+      if (planned > 0n) {
+        const amount = min(planned, saturatingSub(balance, state.maxFee));
+        if (amount === 0n) return 'awaiting-balance';
         ctx.pending = await createPendingReplenish(ctx, state, amount);
       }
     } else if (balance < ctx.pending.burnIntent.spec.value + ctx.pending.burnIntent.maxFee) {
@@ -229,6 +234,14 @@ async function getSettledGatewayBalance(ctx: KeeperContext): Promise<bigint | un
     }),
   ]);
   return indexed === onchain ? indexed : undefined;
+}
+
+async function hasTransactionInFlight(ctx: KeeperContext): Promise<boolean> {
+  const [pending, latest] = await Promise.all([
+    ctx.publicClient.getTransactionCount({address: ctx.account.address, blockTag: 'pending'}),
+    ctx.publicClient.getTransactionCount({address: ctx.account.address, blockTag: 'latest'}),
+  ]);
+  return pending > latest;
 }
 
 async function createPendingReplenish(

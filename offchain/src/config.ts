@@ -28,11 +28,11 @@ const baseSchema = z
     CONTROLLER_ADDRESS: z.string().regex(/^0x[0-9a-fA-F]{40}$/),
     CIRCLE_GATEWAY_API_URL: z.url().optional(),
     POLL_INTERVAL_SECONDS: z.coerce.number().int().positive().default(300),
-    MIN_INVEST_AMOUNT: z.coerce.bigint().positive(),
-    INVEST_HAIRCUT_BPS: z.coerce.bigint().nonnegative().max(10_000n).default(10n),
-    MIN_DIVEST_AMOUNT: z.coerce.bigint().positive(),
-    MAX_DIVEST_AMOUNT: z.coerce.bigint().positive().default(10_000_000_000_000n),
-    DIVEST_TRIGGER_BPS: z.coerce.bigint().positive().max(10_000n).optional(),
+    MIN_SWEEP_AMOUNT: z.coerce.bigint().positive(),
+    SWEEP_HAIRCUT_BPS: z.coerce.bigint().nonnegative().max(10_000n).default(10n),
+    MIN_REPLENISH_AMOUNT: z.coerce.bigint().positive(),
+    MAX_REPLENISH_AMOUNT: z.coerce.bigint().positive().default(10_000_000_000_000n),
+    BUFFER_FLOOR_BPS: z.coerce.bigint().positive().max(10_000n).optional(),
     BURN_INTENT_VALIDITY_BLOCKS: z.coerce.bigint().positive().default(7_200n),
   })
   .transform((config) => ({

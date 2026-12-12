@@ -7,8 +7,8 @@ import type {Config} from '../src/config.js';
 import type {Deployment} from '../src/deployment.js';
 import {
   getShortfall,
-  planDivest,
-  planInvest,
+  planReplenish,
+  planSweep,
   tick,
   type KeeperContext,
   type KeeperState,
@@ -29,10 +29,10 @@ const config: Config = {
   CONTROLLER_ADDRESS: '0x1111111111111111111111111111111111111111',
   CIRCLE_GATEWAY_API_URL: 'https://gateway-api.circle.com',
   POLL_INTERVAL_SECONDS: 300,
-  MIN_INVEST_AMOUNT: 100_000n * USDC,
-  INVEST_HAIRCUT_BPS: 10n,
-  MIN_DIVEST_AMOUNT: 1_000n * USDC,
-  MAX_DIVEST_AMOUNT: 10_000_000n * USDC,
+  MIN_SWEEP_AMOUNT: 100_000n * USDC,
+  SWEEP_HAIRCUT_BPS: 10n,
+  MIN_REPLENISH_AMOUNT: 1_000n * USDC,
+  MAX_REPLENISH_AMOUNT: 10_000_000n * USDC,
   BURN_INTENT_VALIDITY_BLOCKS: 7_200n,
   kms: {KMS_PROVIDER: 'aws', AWS_KMS_KEY_ID: 'alias/keeper', AWS_REGION: 'us-east-1'},
 };
@@ -59,9 +59,9 @@ function balancedState(overrides: Partial<KeeperState> = {}): KeeperState {
     liquidBufferBps: 2_000n,
     exposureCapAbs: 50_000_000n * USDC,
     exposureCapBps: 5_000n,
-    investableAmount: 0n,
-    lastInvestTimestamp: 0n,
-    investMinDelay: 86_400n,
+    sweepableExcess: 0n,
+    lastSweepTimestamp: 0n,
+    sweepMinDelay: 86_400n,
     ...overrides,
   };
 }
@@ -93,94 +93,96 @@ describe('getShortfall', () => {
   });
 });
 
-describe('planDivest', () => {
-  it('does nothing below the minimum divest', () => {
-    expect(planDivest(balancedState({idle: 19_999_500n * USDC}), config)).toBe(0n);
+describe('planReplenish', () => {
+  it('does nothing below the minimum replenishment', () => {
+    expect(planReplenish(balancedState({idle: 19_999_500n * USDC}), config)).toBe(0n);
   });
 
   it('nets the pre-paid fee out of the shortfall', () => {
-    expect(planDivest(balancedState({idle: 15_000_000n * USDC}), config)).toBe(
+    expect(planReplenish(balancedState({idle: 15_000_000n * USDC}), config)).toBe(
       5_000_000n * USDC - MAX_FEE,
     );
   });
 
-  it('caps a single divest at the per-transfer maximum', () => {
-    expect(planDivest(balancedState({idle: 5_000_000n * USDC}), config)).toBe(10_000_000n * USDC);
+  it('caps a single replenishment at the per-transfer maximum', () => {
+    expect(planReplenish(balancedState({idle: 5_000_000n * USDC}), config)).toBe(
+      10_000_000n * USDC,
+    );
   });
 
   it('withdraws at least one unit when the fee alone covers the shortfall', () => {
     expect(
-      planDivest(balancedState({idle: 20_000_000n * USDC - 500_000n}), {
+      planReplenish(balancedState({idle: 20_000_000n * USDC - 500_000n}), {
         ...config,
-        MIN_DIVEST_AMOUNT: 1n,
+        MIN_REPLENISH_AMOUNT: 1n,
       }),
     ).toBe(1n);
   });
 
-  it('never divests more than swept less the fee', () => {
-    expect(planDivest(balancedState({idle: 0n, swept: 3_000_000n * USDC}), config)).toBe(
+  it('never replenishes more than swept less the fee', () => {
+    expect(planReplenish(balancedState({idle: 0n, swept: 3_000_000n * USDC}), config)).toBe(
       3_000_000n * USDC - MAX_FEE,
     );
-    expect(planDivest(balancedState({idle: 0n, swept: MAX_FEE}), config)).toBe(0n);
+    expect(planReplenish(balancedState({idle: 0n, swept: MAX_FEE}), config)).toBe(0n);
   });
 
-  describe('with a divest trigger below the liquid buffer', () => {
-    const triggered = {...config, DIVEST_TRIGGER_BPS: 1_000n};
+  describe('with a buffer floor below the liquid buffer', () => {
+    const floored = {...config, BUFFER_FLOOR_BPS: 1_000n};
 
-    it('waits above the divest trigger even with a buffer shortfall', () => {
-      expect(planDivest(balancedState({idle: 15_000_000n * USDC}), triggered)).toBe(0n);
+    it('waits above the buffer floor even with a buffer shortfall', () => {
+      expect(planReplenish(balancedState({idle: 15_000_000n * USDC}), floored)).toBe(0n);
     });
 
-    it('restores the full buffer once idle falls below the trigger', () => {
+    it('restores the full buffer once idle falls below the floor', () => {
       expect(
-        planDivest(balancedState({idle: 9_000_000n * USDC}), {
-          ...triggered,
-          MAX_DIVEST_AMOUNT: 20_000_000n * USDC,
+        planReplenish(balancedState({idle: 9_000_000n * USDC}), {
+          ...floored,
+          MAX_REPLENISH_AMOUNT: 20_000_000n * USDC,
         }),
       ).toBe(11_000_000n * USDC - MAX_FEE);
     });
 
-    it('divests over-exposure without waiting for the trigger', () => {
-      expect(planDivest(balancedState({exposureCapAbs: 25_000_000n * USDC}), triggered)).toBe(
+    it('replenishes over-exposure without waiting for the floor', () => {
+      expect(planReplenish(balancedState({exposureCapAbs: 25_000_000n * USDC}), floored)).toBe(
         5_000_000n * USDC - MAX_FEE,
       );
     });
   });
 
-  it('clamps a trigger above the liquid buffer to it', () => {
+  it('clamps a floor above the liquid buffer to it', () => {
     expect(
-      planDivest(balancedState({idle: 19_000_000n * USDC}), {
+      planReplenish(balancedState({idle: 19_000_000n * USDC}), {
         ...config,
-        DIVEST_TRIGGER_BPS: 3_000n,
+        BUFFER_FLOOR_BPS: 3_000n,
       }),
     ).toBe(1_000_000n * USDC - MAX_FEE);
-    expect(planDivest(balancedState(), {...config, DIVEST_TRIGGER_BPS: 3_000n})).toBe(0n);
+    expect(planReplenish(balancedState(), {...config, BUFFER_FLOOR_BPS: 3_000n})).toBe(0n);
   });
 });
 
-describe('planInvest', () => {
-  const investable = balancedState({investableAmount: 500_000n * USDC});
+describe('planSweep', () => {
+  const sweepable = balancedState({sweepableExcess: 500_000n * USDC});
 
-  it('invests the investable amount less the haircut', () => {
-    expect(planInvest(investable, config)).toBe(499_500n * USDC);
+  it('sweeps the sweepable excess less the haircut', () => {
+    expect(planSweep(sweepable, config)).toBe(499_500n * USDC);
   });
 
-  it('invests the full investable amount without a haircut', () => {
-    expect(planInvest(investable, {...config, INVEST_HAIRCUT_BPS: 0n})).toBe(500_000n * USDC);
+  it('sweeps the full sweepable excess without a haircut', () => {
+    expect(planSweep(sweepable, {...config, SWEEP_HAIRCUT_BPS: 0n})).toBe(500_000n * USDC);
   });
 
-  it('does nothing when the amount after the haircut is below the minimum invest', () => {
-    expect(planInvest({...investable, investableAmount: 100_050n * USDC}, config)).toBe(0n);
+  it('does nothing when the amount after the haircut is below the minimum sweep', () => {
+    expect(planSweep({...sweepable, sweepableExcess: 100_050n * USDC}, config)).toBe(0n);
   });
 
   it('waits for the minimum delay', () => {
     expect(
-      planInvest({...investable, lastInvestTimestamp: investable.timestamp - 86_399n}, config),
+      planSweep({...sweepable, lastSweepTimestamp: sweepable.timestamp - 86_399n}, config),
     ).toBe(0n);
   });
 
-  it('does not invest while there is a shortfall', () => {
-    expect(planInvest({...investable, idle: 15_000_000n * USDC}, config)).toBe(0n);
+  it('does not sweep while there is a shortfall', () => {
+    expect(planSweep({...sweepable, idle: 15_000_000n * USDC}, config)).toBe(0n);
   });
 });
 
@@ -218,9 +220,9 @@ describe('tick', () => {
       getLiquidBufferBps: () => state.liquidBufferBps,
       getExposureCapAbs: () => state.exposureCapAbs,
       getExposureCapBps: () => state.exposureCapBps,
-      getInvestableAmount: () => state.investableAmount,
-      getLastInvestTimestamp: () => state.lastInvestTimestamp,
-      getInvestMinDelay: () => state.investMinDelay,
+      getSweepableExcess: () => state.sweepableExcess,
+      getLastSweepTimestamp: () => state.lastSweepTimestamp,
+      getSweepMinDelay: () => state.sweepMinDelay,
       withdrawalDelay: () => 100n,
       availableBalance: () => gateway.onchain,
       balanceOf: () => fee.balance,
@@ -264,15 +266,15 @@ describe('tick', () => {
     expect(writes).toEqual([]);
   });
 
-  it('invests when nothing needs divesting', async () => {
-    state = balancedState({investableAmount: 500_000n * USDC});
-    expect(await tick(ctx)).toBe('invested');
-    expect(writes).toEqual([{functionName: 'invest', args: [499_500n * USDC]}]);
+  it('sweeps when nothing needs replenishing', async () => {
+    state = balancedState({sweepableExcess: 500_000n * USDC});
+    expect(await tick(ctx)).toBe('swept');
+    expect(writes).toEqual([{functionName: 'sweepExcess', args: [499_500n * USDC]}]);
   });
 
-  it('divests the shortfall through a signed, attested burn intent', async () => {
-    state = balancedState({idle: 15_000_000n * USDC, investableAmount: 500_000n * USDC});
-    expect(await tick(ctx)).toBe('divested');
+  it('replenishes the shortfall through a signed, attested burn intent', async () => {
+    state = balancedState({idle: 15_000_000n * USDC, sweepableExcess: 500_000n * USDC});
+    expect(await tick(ctx)).toBe('replenished');
 
     const [burnIntent, signature] = vi.mocked(requestAttestation).mock.calls[0]!.slice(1) as [
       Parameters<typeof encodeBurnIntent>[0],
@@ -286,7 +288,7 @@ describe('tick', () => {
     );
     expect(writes).toEqual([
       {
-        functionName: 'divest',
+        functionName: 'replenishBuffer',
         args: [5_000_000n * USDC - MAX_FEE, attestation.attestation, attestation.signature],
       },
     ]);
@@ -302,7 +304,7 @@ describe('tick', () => {
     expect(pending).toBeDefined();
     expect(writes).toEqual([]);
 
-    expect(await tick(ctx)).toBe('divested');
+    expect(await tick(ctx)).toBe('replenished');
     const [first, second] = vi.mocked(requestAttestation).mock.calls;
     expect(second).toEqual(first);
     expect(writes).toHaveLength(1);
@@ -326,7 +328,7 @@ describe('tick', () => {
     expect(ctx.pending).toBeUndefined();
   });
 
-  it('waits for Circle to index the balance before signing a divest', async () => {
+  it('waits for Circle to index the balance before signing a replenishment', async () => {
     state = balancedState({idle: 15_000_000n * USDC});
     vi.mocked(getGatewayBalance).mockResolvedValue(0n);
 
@@ -360,8 +362,8 @@ describe('tick', () => {
     expect(writes).toEqual([]);
   });
 
-  it('does not invest while the balance is unsettled', async () => {
-    state = balancedState({investableAmount: 500_000n * USDC});
+  it('does not sweep while the balance is unsettled', async () => {
+    state = balancedState({sweepableExcess: 500_000n * USDC});
     gateway.onchain = state.swept + 500_000n * USDC;
 
     expect(await tick(ctx)).toBe('awaiting-balance');
@@ -377,7 +379,7 @@ describe('tick', () => {
     });
   });
 
-  it('settles an attested divest while the balance is unsettled', async () => {
+  it('settles an attested replenishment while the balance is unsettled', async () => {
     state = balancedState({idle: 15_000_000n * USDC});
     const simulateContract = ctx.publicClient.simulateContract;
     ctx.publicClient.simulateContract = (async () => {
@@ -388,12 +390,12 @@ describe('tick', () => {
 
     ctx.publicClient.simulateContract = simulateContract;
     vi.mocked(getGatewayBalance).mockResolvedValue(state.swept - 5_000_000n * USDC);
-    expect(await tick(ctx)).toBe('divested');
+    expect(await tick(ctx)).toBe('replenished');
     expect(requestAttestation).toHaveBeenCalledTimes(1);
     expect(writes).toHaveLength(1);
   });
 
-  it('holds an unattested divest until Circle has indexed the balance', async () => {
+  it('holds an unattested replenishment until Circle has indexed the balance', async () => {
     state = balancedState({idle: 15_000_000n * USDC});
     vi.mocked(requestAttestation).mockRejectedValueOnce(new Error('timeout'));
     await expect(tick(ctx)).rejects.toThrow('timeout');
@@ -405,7 +407,7 @@ describe('tick', () => {
     expect(requestAttestation).toHaveBeenCalledTimes(1);
 
     vi.mocked(getGatewayBalance).mockResolvedValue(state.swept);
-    expect(await tick(ctx)).toBe('divested');
+    expect(await tick(ctx)).toBe('replenished');
     expect(requestAttestation).toHaveBeenCalledTimes(2);
   });
 
@@ -419,11 +421,11 @@ describe('tick', () => {
   });
 
   it('throws when the transaction reverts', async () => {
-    state = balancedState({investableAmount: 500_000n * USDC});
+    state = balancedState({sweepableExcess: 500_000n * USDC});
     ctx.publicClient.waitForTransactionReceipt = (async () => ({
       status: 'reverted',
     })) as unknown as PublicClient['waitForTransactionReceipt'];
 
-    await expect(tick(ctx)).rejects.toThrow('invest reverted in 0xhash');
+    await expect(tick(ctx)).rejects.toThrow('sweepExcess reverted in 0xhash');
   });
 });

@@ -5,8 +5,8 @@ const env = {
   CHAIN: 'mainnet',
   RPC_URL: 'https://rpc.example',
   CONTROLLER_ADDRESS: '0x1111111111111111111111111111111111111111',
-  MIN_INVEST_AMOUNT: '100000000000',
-  MIN_DIVEST_AMOUNT: '1000000000',
+  MIN_SWEEP_AMOUNT: '100000000000',
+  MIN_REPLENISH_AMOUNT: '1000000000',
   KMS_PROVIDER: 'aws',
   AWS_KMS_KEY_ID: 'alias/keeper',
   AWS_REGION: 'us-east-1',
@@ -20,10 +20,10 @@ describe('loadConfig', () => {
       CONTROLLER_ADDRESS: '0x1111111111111111111111111111111111111111',
       CIRCLE_GATEWAY_API_URL: 'https://gateway-api.circle.com',
       POLL_INTERVAL_SECONDS: 300,
-      MIN_INVEST_AMOUNT: 100_000_000_000n,
-      INVEST_HAIRCUT_BPS: 10n,
-      MIN_DIVEST_AMOUNT: 1_000_000_000n,
-      MAX_DIVEST_AMOUNT: 10_000_000_000_000n,
+      MIN_SWEEP_AMOUNT: 100_000_000_000n,
+      SWEEP_HAIRCUT_BPS: 10n,
+      MIN_REPLENISH_AMOUNT: 1_000_000_000n,
+      MAX_REPLENISH_AMOUNT: 10_000_000_000_000n,
       BURN_INTENT_VALIDITY_BLOCKS: 7_200n,
       kms: {KMS_PROVIDER: 'aws', AWS_KMS_KEY_ID: 'alias/keeper', AWS_REGION: 'us-east-1'},
     });
@@ -79,16 +79,16 @@ describe('loadConfig', () => {
   });
 
   it('rejects a haircut above 100%', () => {
-    expect(() => loadConfig({...env, INVEST_HAIRCUT_BPS: '10001'})).toThrow();
+    expect(() => loadConfig({...env, SWEEP_HAIRCUT_BPS: '10001'})).toThrow();
   });
 
-  it('parses the divest trigger', () => {
-    expect(loadConfig({...env, DIVEST_TRIGGER_BPS: '525'}).DIVEST_TRIGGER_BPS).toBe(525n);
+  it('parses the buffer floor', () => {
+    expect(loadConfig({...env, BUFFER_FLOOR_BPS: '525'}).BUFFER_FLOOR_BPS).toBe(525n);
   });
 
-  it('rejects a zero or out-of-range divest trigger', () => {
-    expect(() => loadConfig({...env, DIVEST_TRIGGER_BPS: '0'})).toThrow();
-    expect(() => loadConfig({...env, DIVEST_TRIGGER_BPS: ''})).toThrow();
-    expect(() => loadConfig({...env, DIVEST_TRIGGER_BPS: '10001'})).toThrow();
+  it('rejects a zero or out-of-range buffer floor', () => {
+    expect(() => loadConfig({...env, BUFFER_FLOOR_BPS: '0'})).toThrow();
+    expect(() => loadConfig({...env, BUFFER_FLOOR_BPS: ''})).toThrow();
+    expect(() => loadConfig({...env, BUFFER_FLOOR_BPS: '10001'})).toThrow();
   });
 });

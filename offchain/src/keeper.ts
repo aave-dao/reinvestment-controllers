@@ -23,7 +23,7 @@ import type {Deployment} from './deployment.js';
 
 const PERCENTAGE_FACTOR = 10_000n;
 
-export type PendingDivest = {
+export type PendingReplenish = {
   burnIntent: BurnIntent;
   signature: Hex;
   createdAt: number;
@@ -36,7 +36,7 @@ export type KeeperContext = {
   publicClient: PublicClient;
   walletClient: WalletClient;
   deployment: Deployment;
-  pending?: PendingDivest;
+  pending?: PendingReplenish;
 };
 
 export type KeeperState = {
@@ -50,16 +50,16 @@ export type KeeperState = {
   liquidBufferBps: bigint;
   exposureCapAbs: bigint;
   exposureCapBps: bigint;
-  investableAmount: bigint;
-  lastInvestTimestamp: bigint;
-  investMinDelay: bigint;
+  sweepableExcess: bigint;
+  lastSweepTimestamp: bigint;
+  sweepMinDelay: bigint;
 };
 
 export type TickResult =
   | 'paused'
   | 'idle'
-  | 'invested'
-  | 'divested'
+  | 'swept'
+  | 'replenished'
   | 'expired'
   | 'awaiting-balance';
 
@@ -81,41 +81,42 @@ export function getShortfall(state: KeeperState): bigint {
 }
 
 /**
- * Sizes the next divest, whose `amount + maxFee` returns to the Hub, capped per transfer. Waits
- * until idle falls below the divest trigger, then restores the full liquid buffer, so withdrawals
- * right after a recall don't each start another. Over-exposure divests without waiting. A trigger
- * above the liquid buffer is clamped to it. Returns 0 when nothing should be divested
+ * Sizes the next replenishment, whose `amount + maxFee` returns to the Hub, capped per transfer.
+ * Waits until idle falls below the buffer floor, then restores the full liquid buffer, so
+ * withdrawals right after a recall don't each start another. Over-exposure replenishes without
+ * waiting. A floor above the liquid buffer is clamped to it. Returns 0 when nothing should be
+ * replenished
  */
-export function planDivest(
+export function planReplenish(
   state: KeeperState,
-  config: Pick<Config, 'MIN_DIVEST_AMOUNT' | 'MAX_DIVEST_AMOUNT' | 'DIVEST_TRIGGER_BPS'>,
+  config: Pick<Config, 'MIN_REPLENISH_AMOUNT' | 'MAX_REPLENISH_AMOUNT' | 'BUFFER_FLOOR_BPS'>,
 ): bigint {
-  const triggerBps = min(config.DIVEST_TRIGGER_BPS ?? state.liquidBufferBps, state.liquidBufferBps);
+  const floorBps = min(config.BUFFER_FLOOR_BPS ?? state.liquidBufferBps, state.liquidBufferBps);
   const overExposed = state.swept > getExposureCap(state);
-  if (!overExposed && state.idle >= percentMulUp(state.supplied, triggerBps)) return 0n;
+  if (!overExposed && state.idle >= percentMulUp(state.supplied, floorBps)) return 0n;
 
   const shortfall = getShortfall(state);
-  if (shortfall === 0n || shortfall < config.MIN_DIVEST_AMOUNT) return 0n;
+  if (shortfall === 0n || shortfall < config.MIN_REPLENISH_AMOUNT) return 0n;
 
   const withdrawable = saturatingSub(state.swept, state.maxFee);
-  return min(max(shortfall - state.maxFee, 1n), config.MAX_DIVEST_AMOUNT, withdrawable);
+  return min(max(shortfall - state.maxFee, 1n), config.MAX_REPLENISH_AMOUNT, withdrawable);
 }
 
 /**
- * Sizes the next invest below the investable amount read now, since interest accrued before the
- * transaction lands grows the liquid buffer and shrinks what `invest` will accept.
- * Returns 0 when nothing should be invested
+ * Sizes the next sweep below the sweepable excess read now, since interest accrued before the
+ * transaction lands grows the liquid buffer and shrinks what `sweepExcess` will accept.
+ * Returns 0 when nothing should be swept
  */
-export function planInvest(
+export function planSweep(
   state: KeeperState,
-  config: Pick<Config, 'MIN_INVEST_AMOUNT' | 'INVEST_HAIRCUT_BPS'>,
+  config: Pick<Config, 'MIN_SWEEP_AMOUNT' | 'SWEEP_HAIRCUT_BPS'>,
 ): bigint {
   if (getShortfall(state) > 0n) return 0n;
-  if (state.timestamp < state.lastInvestTimestamp + state.investMinDelay) return 0n;
+  if (state.timestamp < state.lastSweepTimestamp + state.sweepMinDelay) return 0n;
 
-  const haircut = (state.investableAmount * config.INVEST_HAIRCUT_BPS) / PERCENTAGE_FACTOR;
-  const amount = state.investableAmount - haircut;
-  return amount >= config.MIN_INVEST_AMOUNT ? amount : 0n;
+  const haircut = (state.sweepableExcess * config.SWEEP_HAIRCUT_BPS) / PERCENTAGE_FACTOR;
+  const amount = state.sweepableExcess - haircut;
+  return amount >= config.MIN_SWEEP_AMOUNT ? amount : 0n;
 }
 
 export async function readState(ctx: KeeperContext): Promise<KeeperState> {
@@ -133,9 +134,9 @@ export async function readState(ctx: KeeperContext): Promise<KeeperState> {
     liquidBufferBps,
     exposureCapAbs,
     exposureCapBps,
-    investableAmount,
-    lastInvestTimestamp,
-    investMinDelay,
+    sweepableExcess,
+    lastSweepTimestamp,
+    sweepMinDelay,
   ] = await Promise.all([
     client.getBlock(),
     client.readContract({...controller, functionName: 'paused'}),
@@ -146,9 +147,9 @@ export async function readState(ctx: KeeperContext): Promise<KeeperState> {
     client.readContract({...controller, functionName: 'getLiquidBufferBps'}),
     client.readContract({...controller, functionName: 'getExposureCapAbs'}),
     client.readContract({...controller, functionName: 'getExposureCapBps'}),
-    client.readContract({...controller, functionName: 'getInvestableAmount'}),
-    client.readContract({...controller, functionName: 'getLastInvestTimestamp'}),
-    client.readContract({...controller, functionName: 'getInvestMinDelay'}),
+    client.readContract({...controller, functionName: 'getSweepableExcess'}),
+    client.readContract({...controller, functionName: 'getLastSweepTimestamp'}),
+    client.readContract({...controller, functionName: 'getSweepMinDelay'}),
   ]);
 
   return {
@@ -162,15 +163,16 @@ export async function readState(ctx: KeeperContext): Promise<KeeperState> {
     liquidBufferBps,
     exposureCapAbs,
     exposureCapBps,
-    investableAmount,
-    lastInvestTimestamp,
-    investMinDelay,
+    sweepableExcess,
+    lastSweepTimestamp,
+    sweepMinDelay,
   };
 }
 
 /**
- * Runs one keeper step: settles a pending divest, starts a new one, or invests. Only an attested
- * divest proceeds while the Gateway balance is unsettled, since its attestation expires
+ * Runs one keeper step: settles a pending replenishment, starts a new one, or sweeps. Only an
+ * attested replenishment proceeds while the Gateway balance is unsettled, since its attestation
+ * expires
  */
 export async function tick(ctx: KeeperContext): Promise<TickResult> {
   const state = await readState(ctx);
@@ -181,29 +183,29 @@ export async function tick(ctx: KeeperContext): Promise<TickResult> {
     if (balance === undefined) return 'awaiting-balance';
 
     if (!ctx.pending) {
-      const amount = planDivest(state, ctx.config);
+      const amount = planReplenish(state, ctx.config);
       if (amount > 0n) {
         if (balance < amount + state.maxFee) return 'awaiting-balance';
-        ctx.pending = await createPendingDivest(ctx, state, amount);
+        ctx.pending = await createPendingReplenish(ctx, state, amount);
       }
     } else if (balance < ctx.pending.burnIntent.spec.value + ctx.pending.burnIntent.maxFee) {
       return 'awaiting-balance';
     }
   }
-  if (ctx.pending) return settlePendingDivest(ctx, ctx.pending, state.blockNumber);
+  if (ctx.pending) return settlePendingReplenish(ctx, ctx.pending, state.blockNumber);
 
-  const amount = planInvest(state, ctx.config);
+  const amount = planSweep(state, ctx.config);
   if (amount === 0n) return 'idle';
 
   const {request} = await ctx.publicClient.simulateContract({
     account: ctx.account,
     address: ctx.deployment.controller,
     abi: controllerAbi,
-    functionName: 'invest',
+    functionName: 'sweepExcess',
     args: [amount],
   });
-  await confirm(ctx, 'invest', await ctx.walletClient.writeContract(request));
-  return 'invested';
+  await confirm(ctx, 'sweepExcess', await ctx.walletClient.writeContract(request));
+  return 'swept';
 }
 
 /**
@@ -229,11 +231,11 @@ async function getSettledGatewayBalance(ctx: KeeperContext): Promise<bigint | un
   return indexed === onchain ? indexed : undefined;
 }
 
-async function createPendingDivest(
+async function createPendingReplenish(
   ctx: KeeperContext,
   state: KeeperState,
   amount: bigint,
-): Promise<PendingDivest> {
+): Promise<PendingReplenish> {
   await assertFeeFunding(ctx, state.maxFee);
 
   const withdrawalDelay = await ctx.publicClient.readContract({
@@ -257,13 +259,13 @@ async function createPendingDivest(
 }
 
 /**
- * Attests and submits the pending divest. A 400 means Circle rejected the intent or already
- * attested it, so it is dropped and the next divest uses a new salt once the reserved balance is
- * released
+ * Attests and submits the pending replenishment. A 400 means Circle rejected the intent or
+ * already attested it, so it is dropped and the next replenishment uses a new salt once the
+ * reserved balance is released
  */
-async function settlePendingDivest(
+async function settlePendingReplenish(
   ctx: KeeperContext,
-  pending: PendingDivest,
+  pending: PendingReplenish,
   blockNumber: bigint,
 ): Promise<TickResult> {
   try {
@@ -286,7 +288,7 @@ async function settlePendingDivest(
     account: ctx.account,
     address: ctx.deployment.controller,
     abi: controllerAbi,
-    functionName: 'divest',
+    functionName: 'replenishBuffer',
     args: [
       pending.burnIntent.spec.value,
       pending.attestation.attestation,
@@ -295,8 +297,8 @@ async function settlePendingDivest(
   });
   const hash = await ctx.walletClient.writeContract(request);
   ctx.pending = undefined;
-  await confirm(ctx, 'divest', hash);
-  return 'divested';
+  await confirm(ctx, 'replenishBuffer', hash);
+  return 'replenished';
 }
 
 async function assertFeeFunding(ctx: KeeperContext, maxFee: bigint): Promise<void> {
@@ -317,10 +319,10 @@ async function assertFeeFunding(ctx: KeeperContext, maxFee: bigint): Promise<voi
   ]);
 
   if (balance < maxFee) {
-    throw new Error(`Keeper holds ${balance} USDC, below the ${maxFee} divest fee`);
+    throw new Error(`Keeper holds ${balance} USDC, below the ${maxFee} replenish fee`);
   }
   if (allowance < maxFee) {
-    throw new Error(`Keeper allowance of ${allowance} USDC is below the ${maxFee} divest fee`);
+    throw new Error(`Keeper allowance of ${allowance} USDC is below the ${maxFee} replenish fee`);
   }
 }
 

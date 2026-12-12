@@ -1,13 +1,13 @@
 import {parseAbi} from 'viem';
 
 export const controllerAbi = parseAbi([
-  'function invest(uint256 amount)',
-  'function divest(uint256 amount, bytes attestationPayload, bytes signature)',
-  'function getInvestableAmount() view returns (uint256)',
-  'function getInvestedAmount() view returns (uint256)',
+  'function sweepExcess(uint256 amount)',
+  'function replenishBuffer(uint256 amount, bytes attestationPayload, bytes signature)',
+  'function getSweepableExcess() view returns (uint256)',
+  'function getSweptAmount() view returns (uint256)',
   'function getMaxFee() view returns (uint256)',
-  'function getLastInvestTimestamp() view returns (uint256)',
-  'function getInvestMinDelay() view returns (uint256)',
+  'function getLastSweepTimestamp() view returns (uint256)',
+  'function getSweepMinDelay() view returns (uint256)',
   'function getExposureCapAbs() view returns (uint256)',
   'function getExposureCapBps() view returns (uint256)',
   'function getLiquidBufferBps() view returns (uint256)',

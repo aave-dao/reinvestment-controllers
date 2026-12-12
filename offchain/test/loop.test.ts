@@ -32,17 +32,17 @@ describe('runLoop', () => {
     expect(tick).toHaveBeenCalledTimes(1);
   });
 
-  it('ticks again without waiting while a divest is unwinding', async () => {
+  it('ticks again without waiting while a replenishment is unwinding', async () => {
     const shutdown = new AbortController();
-    const tick = ticks(['divested', 'expired', 'divested', 'idle'], shutdown);
+    const tick = ticks(['replenished', 'expired', 'replenished', 'idle'], shutdown);
     const log = vi.fn();
 
     await runLoop({tick, intervalMs: HOUR, signal: shutdown.signal, log});
     expect(tick).toHaveBeenCalledTimes(4);
     expect(log.mock.calls.map(([, fields]) => fields.result)).toEqual([
-      'divested',
+      'replenished',
       'expired',
-      'divested',
+      'replenished',
       'idle',
     ]);
   });

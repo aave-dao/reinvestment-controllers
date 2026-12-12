@@ -9,7 +9,7 @@ export type RunLoopOptions = {
   log: Log;
 };
 
-/** Ticks until aborted, re-running at once while a multi-part divest is still unwinding */
+/** Ticks until aborted, re-running at once while a multi-part replenishment is still unwinding */
 export async function runLoop({tick, intervalMs, signal, log}: RunLoopOptions): Promise<void> {
   while (!signal.aborted) {
     let result: TickResult | undefined;
@@ -20,7 +20,7 @@ export async function runLoop({tick, intervalMs, signal, log}: RunLoopOptions): 
       log('tick_failed', {error: describeError(error)});
     }
 
-    if (result === 'divested' || result === 'expired') continue;
+    if (result === 'replenished' || result === 'expired') continue;
 
     try {
       await sleep(intervalMs, undefined, {signal});

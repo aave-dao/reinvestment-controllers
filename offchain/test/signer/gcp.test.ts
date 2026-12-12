@@ -8,7 +8,7 @@ import {createGcpKmsBackend} from '../../src/signer/gcp.js';
 import {burnIntent, localBackend} from './helpers.js';
 
 const KEY_NAME =
-  'projects/aave/locations/global/keyRings/reinvestment/cryptoKeys/keeper/cryptoKeyVersions/1';
+  'projects/aave/locations/global/keyRings/liquidity-buffer/cryptoKeys/keeper/cryptoKeyVersions/1';
 
 type SignRequest = {name: string; digest: {sha256: Uint8Array}};
 

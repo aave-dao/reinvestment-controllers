@@ -1,6 +1,6 @@
-# ReinvestmentController
+# LiquidityBufferController
 
-Reinvestment controller for Aave v4. Sweeps idle USDC out of the Hub, deposits it into
+Liquidity buffer controller for Aave v4. Sweeps idle USDC out of the Hub, deposits it into
 Circle's Gateway, and reclaims it on demand.
 
 Deployed behind a `TransparentUpgradeableProxy`. Protocol addresses are immutable on the
@@ -8,39 +8,38 @@ implementation; limits and roles are set in `initialize`.
 
 ## Flow
 
-- `invest` — sweeps from the Hub and deposits into the Gateway wallet
-- `divest` — mints against a Circle attestation and reclaims to the Hub
+- `sweepExcess` — sweeps from the Hub and deposits into the Gateway wallet
+- `replenishBuffer` — mints against a Circle attestation and reclaims to the Hub
 - `initiateWithdrawal` / `withdraw` — on-chain exit path, subject to the Gateway's delay
 - `isValidSignature` — ERC-1271, authorises burn intents signed by a `KEEPER_ROLE` holder
 
-How much can be invested is bounded by the absolute exposure cap, the exposure cap in BPS of
+How much can be swept is bounded by the absolute exposure cap, the exposure cap in BPS of
 supplied assets, and a liquid buffer of Hub liquidity that must stay idle. Set the absolute exposure
 cap to zero to sunset.
 
 ## Fee accounting
 
 The Gateway debits `amount + fee` when Circle burns, but mints only `amount`. Left alone,
-each divest leaves the Hub's `swept` figure overstating the balance actually recoverable at
+each replenishment leaves the Hub's `swept` figure overstating the balance actually recoverable at
 the Gateway. That is not just an unrecoverable balance: `swept` is counted at face value in
 the Hub's `totalAddedAssets`, so the gap prices into supplier shares as phantom assets, and
 the Hub has no way to write it down — `reportDeficit` is spoke-only and untied to `swept`.
 
-So `divest` pre-pays: the caller transfers `maxFee` in, and the controller reclaims
+So `replenishBuffer` pre-pays: the caller transfers `maxFee` in, and the controller reclaims
 `amount + maxFee`. The pre-payment is `maxFee` regardless of what Circle actually charges,
 because a lower fee is not knowable on-chain — Circle attests before it burns, and neither the
 attestation nor the transfer spec carries a fee. Circle sets the fee at burn time and may not
 charge the full `maxFee`. Any difference stays in the Gateway, leaving it holding more than
 `swept` rather than less — the opposite of the phantom-asset case above, and the safe
-direction. `initiateWithdrawal` caps
-its withdrawal at `swept`, so neither that residue nor a third-party `depositFor` donation can
-block the exit.
+direction. `initiateWithdrawal` caps its withdrawal at `swept`, so neither that residue nor a
+third-party `depositFor` donation can block the exit.
 
-`setMaxFee` only works while paused. `divest` pre-pays the cap in force when it runs, but
-Circle charges against the cap in force when the burn intent was signed, and nothing on-chain
-links the two. Pausing stops new validations and stops `divest` consuming attestations while
-the cap changes, but it does not cancel intents already attested (see Trust assumptions). To
-lower the cap, let outstanding intents settle through `divest` first, then pause and lower.
-Raising it needs no draining, since it only over-funds the Hub.
+`setMaxFee` only works while paused. `replenishBuffer` pre-pays the cap in force when it runs,
+but Circle charges against the cap in force when the burn intent was signed, and nothing on-chain
+links the two. Pausing stops new validations and stops `replenishBuffer` consuming attestations
+while the cap changes, but it does not cancel intents already attested (see Trust assumptions).
+To lower the cap, let outstanding intents settle through `replenishBuffer` first, then pause and
+lower. Raising it needs no draining, since it only over-funds the Hub.
 
 The attestation names **the controller** as `destinationRecipient`, not the Hub. Minting
 straight to the Hub would remove the transfer, but `Hub.reclaim` only checks that the Hub's
@@ -53,43 +52,27 @@ proven by its own balance rather than by a balance coincidence at the Hub. It al
 
 ## Dust
 
-Because of the fee accounting mentioned above, dust is left at the Gateway.
+Because of the fee accounting mentioned above, dust can be left at the Gateway.
 The accounting matches holdings exactly while Circle's fee matches `maxFee`.
 Two things can push the Gateway balance above that: Circle charging less than the
-cap, or a third party calling `depositFor` on the controller. Either way
-the excess is real USDC the Hub has never counted, and no existing path can reach it.
-`divest` and `isValidSignature` both bound their intents by `swept`, so a burn intent
-for the surplus can never be attested, and `initiateWithdrawal` caps at `swept` by
-design. Once the Hub is fully divested and `swept` is zero, every exit is closed and
-the residue is stranded.
+cap, or a third party crediting the controller (`depositFor`, or a Gateway batch credit).
+Either way the excess is USDC the Hub has never counted.
 
-`initiateDustWithdrawal` and `claimDust` reopen it through the on-chain exit, which
-needs no attestation and so is untouched by the `swept` bound in `isValidSignature`.
-The amount withdrawn is `available - swept`, never more, so principal is out of reach
-by construction: the pair only ever moves what sits above the Hub's claim, the same
-line `initiateWithdrawal` refuses to cross from the other side. Both require the
-controller to be paused, which freezes `swept` for the duration of the Gateway's
-withdrawal delay.
+The controller has no path to it. `replenishBuffer` and `isValidSignature` both bound their
+intents by `swept`, and `initiateWithdrawal` caps at `swept`, so every exit only moves what the
+Hub can reclaim. The excess stays in the Gateway's available balance.
 
-The dust is forwarded to a recipient, not reclaimed to the Hub. `reclaim` is capped at
-`swept` and only trades the Hub's claim for cash — it moves `swept` into `liquidity`,
-leaving `totalAddedAssets` unchanged — so it can never reach the surplus and would
-immediately recreate it. Residue that was never principal does not re-enter Hub
-accounting. This way treasury can reclaim the excess fees it paid if it is the recipient.
+Dust therefore accumulates. Each `replenishBuffer` that Circle charges less than `maxFee` adds
+the difference, each credit adds its value, and nothing on the controller ever takes it away.
+Once every burn has settled, it equals the Gateway balance (available plus withdrawing) minus
+`swept`. After a full exit `swept` is zero and the accumulated dust is all that is left. It is
+expected to be small, and the implementation sits behind a proxy, so an upgrade can recover it
+if it ever matters.
 
-`available - swept` only measures surplus once every burn has settled. `divest` lowers
-`swept` as soon as it mints, while the Gateway balance drops minutes later when Circle
-burns, so between those two points the difference is money already owed rather than
-dust. `initiateDustWithdrawal` cannot tell the two apart and would queue the pending
-burn's amount, so it should only be called once `available` has settled at `swept` plus
-whatever was donated.
-
-`claimDust` is what makes that safe: after the Gateway pays out, it requires
-`available >= swept`, so dust can only leave while the Hub's claim stays fully backed.
-If a burn lands against a queued amount, the claim reverts and the funds stay in the
-Gateway's withdrawing balance, where `withdraw` returns them to the Hub and squares the
-books. Any genuine dust is still reachable afterwards through a fresh
-`initiateDustWithdrawal`.
+Capping at `swept` also keeps burns that are still pending out of the way. `replenishBuffer`
+lowers `swept` as soon as it mints, while the Gateway balance drops minutes later when Circle
+burns, so a withdrawal queued in between leaves the amount owed in the available balance, where
+the burn takes it.
 
 ## Trust assumptions
 
@@ -99,7 +82,8 @@ The Gateway is Circle's. We depend on them for:
   set is controlled by the minter's owner, and attestations are obtained off-chain via
   Circle's API. Transaction size limit is imposed by the API.
 - **Burns.** Circle burns an intent only after observing its mint in a finalized block, so a
-  burn always follows a `divest`. The controller cannot observe or enforce this ordering.
+  burn always follows a `replenishBuffer`. The controller cannot observe or enforce this
+  ordering.
 - **Batch adjustments.** A signer registered by the wallet's owner can debit the controller's
   Gateway balance through `submitBatch`, with no signature from us and no burn intent. The
   controller never registers such a signer and cannot decline one, since the debit path checks
@@ -108,7 +92,7 @@ The Gateway is Circle's. We depend on them for:
 - **Withdrawal delay.** The on-chain exit delay is the wallet's `withdrawalDelay`, owner
   controlled. The controller does not enforce its own.
 - **Pausing and denylisting.** Circle can pause either contract, denylist the controller,
-  or drop USDC support. Any of these halts `invest`, `divest` or `withdraw`.
+  or drop USDC support. Any of these halts `sweepExcess`, `replenishBuffer` or `withdraw`.
 - **Upgradeability.** Both the wallet and the minter are upgradeable by Circle. This contract is
   upgradeable in case it needs to be updated post Circle upgrade.
 
@@ -116,9 +100,9 @@ On the Aave side, only governance can attach or detach the controller, via
 `Hub.updateAssetConfig`. It cannot be detached while the asset still has a swept balance.
 
 The keeper is trusted not to manipulate the Hub's balances to get around the relative limits.
-`getInvestableAmount` reads supplied assets and idle liquidity at call time, so a keeper that
+`getSweepableExcess` reads supplied assets and idle liquidity at call time, so a keeper that
 temporarily inflates them, for example by supplying flash-borrowed USDC in the same transaction,
-can invest beyond what `exposureCapBps` and `liquidBufferBps` would otherwise allow. Those two
+can sweep beyond what `exposureCapBps` and `liquidBufferBps` would otherwise allow. Those two
 are policy limits, meant to stop an honest keeper from stranding liquidity, not a defense against
 the keeper itself. `exposureCapAbs` does not depend on any balance that can move within a
 transaction, so it is the hard bound on how much can ever sit at the Gateway, and it is the
@@ -133,10 +117,10 @@ issued. `isValidSignature` is not called again at burn time: `gatewayBurn` accep
 TEE signer's signature as proof the TEE validated the intent against a quorum of RPCs. RPC lag
 also means the TEE may briefly approve against pre-pause state. This is inherent to Gateway's
 ERC-1271 support. Because Circle burns only after a finalized mint, and every mint goes through
-`divest`, a pause also holds back the burn of any intent not yet minted; it resumes once
-unpaused. A burn whose mint already finalized still lands, which settles accounting `divest`
-already recorded. During an on-chain exit, `initiateWithdrawal` caps at `swept`, which leaves
-exactly that pending burn in the available balance. Intents signed
+`replenishBuffer`, a pause also holds back the burn of any intent not yet minted; it resumes once
+unpaused. A burn whose mint already finalized still lands, which settles accounting
+`replenishBuffer` already recorded. During an on-chain exit, `initiateWithdrawal` caps at
+`swept`, which leaves exactly that pending burn in the available balance. Intents signed
 before a `setMaxFee` change stay mintable after unpause, which is why the cap must be drained
 before it is lowered.
 

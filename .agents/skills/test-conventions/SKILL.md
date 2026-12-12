@@ -14,10 +14,10 @@ Older Aave repositories vary and are not authoritative; do not copy them.
 
 1. Place the test in the correct file and contract.
    - Name files `Subject.Feature.t.sol`, for example
-     `ReinvestmentController.Invest.t.sol`.
+     `LiquidityBufferController.SweepExcess.t.sol`.
    - Name test contracts with the fully qualified subject, for example
-     `ReinvestmentControllerInvestTest`. Never use a bare name such as
-     `InvestTest` or `DivestTest`.
+     `LiquidityBufferControllerSweepExcessTest`. Never use a bare name such as
+     `SweepExcessTest` or `ReplenishBufferTest`.
    - Keep the shared fixture in `Subject.Base.t.sol` as `<Subject>TestBase`.
    - Use one test contract per function under test.
    - Put shared setup in the base fixture rather than duplicating it per file.
@@ -25,16 +25,16 @@ Older Aave repositories vary and are not authoritative; do not copy them.
 2. Name revert tests after the error, never after the condition.
    - Use `test_<fn>_revertsWith_<ExactErrorName>`, where the error name is the
      selector name in PascalCase, copied exactly.
-   - Prefer `test_invest_revertsWith_AccessControlUnauthorizedAccount` over
-     `test_invest_revertsWith_callerIsNotKeeper`.
+   - Prefer `test_sweepExcess_revertsWith_AccessControlUnauthorizedAccount` over
+     `test_sweepExcess_revertsWith_callerIsNotKeeper`.
    - When several tests expect the same error, append context after the error
      name, for example
-     `test_divest_revertsWith_InvalidAmount_amountIsZero`.
+     `test_replenishBuffer_revertsWith_InvalidAmount_amountIsZero`.
    - Keep one test per failure scenario. Treat check ordering as its own
      scenario when the order is load-bearing.
 
 3. Name the canonical happy path with the bare function name.
-   - Use `test_invest()`, not `test_invest_successful()`.
+   - Use `test_sweepExcess()`, not `test_sweepExcess_successful()`.
    - Write exactly one success test per function, asserting the complete
      resulting state in a single body: balances on every party, accounting,
      allowances, derived views, and the event through `vm.expectEmit` placed
@@ -42,8 +42,8 @@ Older Aave repositories vary and are not authoritative; do not copy them.
    - Do not split success assertions across several tests.
 
 4. Give any remaining scenario a descriptive name.
-   - Examples: `test_invest_partialAmountLeavesRemainingHeadroom`,
-     `test_withdraw_whileStillPaused`, `test_setMaxInvest_allowsZeroToSunset`.
+   - Examples: `test_sweepExcess_partialAmountLeavesRemainingHeadroom`,
+     `test_withdraw_whileStillPaused`, `test_setMaxSweep_allowsZeroToSunset`.
    - A separate test requires a genuinely different scenario or setup, not
      merely a different assertion about the same happy path.
 
@@ -55,12 +55,12 @@ Older Aave repositories vary and are not authoritative; do not copy them.
      `aave-v4` contains roughly 198 fuzz-signature functions and no
      `testFuzz_` prefix at all.
    - Always constrain inputs with `bound()`.
-   - Prioritise arithmetic and boundaries: investment limits, buffer and BPS
-     arithmetic, divest amounts, withdrawal timing.
+   - Prioritise arithmetic and boundaries: exposure limits, buffer and BPS
+     arithmetic, replenishment amounts, withdrawal timing.
 
 6. Choose the right test layer for what is being proven.
    - Use mocks under `tests/mocks/` for logic and revert paths.
-   - Keep the pinned-fork suite in `ReinvestmentController.Fork.t.sol` running
+   - Keep the pinned-fork suite in `LiquidityBufferController.Fork.t.sol` running
      against the real Hub, Gateway wallet, minter and USDC. Mocks alone are
      not sufficient for a contract coupled this tightly to external protocols.
    - Invariants over `liquidity + swept`, caps, and withdrawal state are not
@@ -82,11 +82,11 @@ pragma solidity 0.8.29;
 
 import {IAccessControl} from '@openzeppelin/contracts/access/IAccessControl.sol';
 
-import {IReinvestmentController} from '../src/ReinvestmentController.sol';
-import {ReinvestmentControllerTestBase} from './ReinvestmentController.Base.t.sol';
+import {ILiquidityBufferController} from '../src/LiquidityBufferController.sol';
+import {LiquidityBufferControllerTestBase} from './LiquidityBufferController.Base.t.sol';
 
-contract ReinvestmentControllerInvestTest is ReinvestmentControllerTestBase {
-  function test_invest_revertsWith_AccessControlUnauthorizedAccount() public {
+contract LiquidityBufferControllerSweepExcessTest is LiquidityBufferControllerTestBase {
+  function test_sweepExcess_revertsWith_AccessControlUnauthorizedAccount() public {
     vm.expectRevert(
       abi.encodeWithSelector(
         IAccessControl.AccessControlUnauthorizedAccount.selector,
@@ -94,28 +94,28 @@ contract ReinvestmentControllerInvestTest is ReinvestmentControllerTestBase {
         controller.KEEPER_ROLE()
       )
     );
-    controller.invest(1e6);
+    controller.sweepExcess(1e6);
   }
 
-  function test_invest_revertsWith_InvalidAmount() public {
+  function test_sweepExcess_revertsWith_InvalidAmount() public {
     vm.prank(admin);
-    vm.expectRevert(IReinvestmentController.InvalidAmount.selector);
-    controller.invest(0);
+    vm.expectRevert(ILiquidityBufferController.InvalidAmount.selector);
+    controller.sweepExcess(0);
   }
 
-  function test_invest_withinInvestableAmount(uint256 amount) public {
-    amount = bound(amount, 1, INVESTABLE);
+  function test_sweepExcess_withinSweepableExcess(uint256 amount) public {
+    amount = bound(amount, 1, SWEEPABLE);
 
-    _invest(amount);
+    _sweepExcess(amount);
 
-    assertEq(controller.getInvestedAmount(), amount);
+    assertEq(controller.getSweptAmount(), amount);
   }
 
-  function test_invest() public {
+  function test_sweepExcess() public {
     vm.expectEmit(address(controller));
-    emit IReinvestmentController.Invested(INVESTABLE);
+    emit ILiquidityBufferController.ExcessSwept(SWEEPABLE);
 
-    _invest(INVESTABLE);
+    _sweepExcess(SWEEPABLE);
 
     // full resulting state asserted here
   }

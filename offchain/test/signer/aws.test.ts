@@ -6,7 +6,7 @@ import {toKmsAccount} from '../../src/signer/account.js';
 import {createAwsKmsBackend} from '../../src/signer/aws.js';
 import {burnIntent, localBackend} from './helpers.js';
 
-const KEY_ID = 'alias/reinvestment-keeper';
+const KEY_ID = 'alias/liquidity-buffer-keeper';
 
 function fakeClient(privateKey: Hex, {empty = false}: {empty?: boolean} = {}) {
   const key = localBackend(privateKey);
